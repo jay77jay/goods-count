@@ -11,4 +11,5 @@
 - `node --test tests/*.test.mjs`：讀進貨單、判斷數量夠不夠、產生 SG／畇成入庫檔。
 - `node tests/open.e2e.mjs [截圖資料夾]`：照同仁的操作走一遍（測試模式，不連線）。
 - `node tests/inbound.e2e.mjs [截圖資料夾]`：客戶格式進貨單 → 點貨 → 下載入庫檔。
+- `node tests/home.e2e.mjs [截圖資料夾]`：首頁點貨單清單、返回鍵、重新整理。
 - 測試只用假資料；元件借用隔壁 `order-batcher/tests/node_modules`。

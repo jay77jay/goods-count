@@ -24,7 +24,7 @@ try{
   await shot(a, 'n1'); await a.click('#mk'); assert.equal(await a.locator('#mk').count(), 1, '沒填客戶名稱不能開單'); await a.fill('#vendor', '測試客戶'); await a.click('#mk');
 
   // 另一位同仁不用重新整理就看得到，而且能填
-  await b.waitForFunction(() => document.querySelectorAll('.row').length === 2);
+  await b.click('.hp'); await b.waitForFunction(() => document.querySelectorAll('.row').length === 2);
   assert.match(await row(b, 0), /應有 320/); assert.match(await b.innerText('.card .en'), /紅色杯子/);
   await count(b, 0, 321); await a.waitForFunction(() => document.querySelector('.row').innerText.includes('多 1，請複查')); if(SHOT){ await a.click('[data-a=tips]'); await a.waitForSelector('#toast', {state:'hidden'}); await shot(a, 'n2'); }
   // 開單的人可以結束，別人不行
@@ -37,11 +37,11 @@ try{
   // 至少要有：多一點算夠；兩張單的數量互不影響
   await b.setInputFiles('#pofile', po('PO-0002', '第二張', [['A-001', '紅色杯子', 50]])); await b.waitForSelector('#mk'); await b.fill('#vendor', '第二家'); await b.check('input[value=min]'); await b.click('#mk');
   await b.waitForFunction(() => document.querySelectorAll('.row').length === 1); assert.match(await row(b, 0), /^\S+\s+0 ／ 至少 50/); await count(b, 0, 55); await b.waitForFunction(() => document.querySelector('.row').innerText.includes('夠了，多 5'));
-  assert.match(await row(a, 0), /321/); assert.equal(await a.locator('#psel option').count(), 2);
+  assert.match(await row(a, 0), /321/); await b.click('[data-a=home]'); assert.equal(await b.locator('.hp').count(), 2);
 
   // 讀不懂的檔案：畫面留著說明，不會開單
   await b.setInputFiles('#pofile', po('PO-0003', '壞的', [['A-009', '杯子', '十個']])); await b.waitForSelector('#sheet >> text=第 3 列 A-009'); assert.equal(await b.locator('#mk').count(), 0); await shot(b, 'n4'); await b.click('[data-a=shut]');
-  assert.equal(await b.locator('#psel option').count(), 2);
+  assert.equal(await b.locator('.hp').count(), 2);
   assert.ok(await a.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '手機畫面左右超出');
   assert.deepEqual(errs, []); console.log('OPEN PASS');
 }catch(e){ console.error('OPEN FAIL', e.message.slice(0, 700)); process.exitCode = 1; }

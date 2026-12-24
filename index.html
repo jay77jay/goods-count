@@ -57,6 +57,9 @@ main{max-width:760px;margin:0 auto;padding:10px}
 .warn{background:var(--warn-bg);color:var(--warn);border-radius:10px;padding:10px;margin-bottom:8px;font-weight:700}
 .rule{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:6px}.rule input{width:20px;height:20px;margin:2px 0 0;flex:none}
 #sheet .f{display:block;width:100%;padding:11px;border:2px solid var(--steel);border-radius:10px;margin:4px 0 12px;background:#fff}
+#hq{width:100%;padding:11px;border:1px solid var(--line);border-radius:10px;margin:10px 0}
+.hp{display:block;width:100%;text-align:left;background:#fff;border:1px solid var(--line);border-left:6px solid var(--tape);border-radius:10px;padding:11px 12px;margin-bottom:8px}.hp b{font-size:17px;display:block;overflow-wrap:anywhere}.hp small{color:var(--mute);font-size:13px}.hp.end{border-left-color:var(--line)}
+.back{background:none;border:0;color:var(--steel);font-weight:700;padding:4px 0 10px;text-decoration:underline}
 #colbox{border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:12px}#colbox summary{font-weight:700;cursor:pointer}#colbox .f{padding:9px;border-width:1px;margin-bottom:8px}
 .fix{border-top:1px solid var(--line);padding:8px 0}.fix .f{margin:4px 0 0}
 #dup ul{margin:6px 0;padding-left:20px}#dup .btn{margin-top:8px}#dup .btn.sec{font-size:16px}
@@ -94,7 +97,7 @@ h2{font-size:17px;margin:4px 0 6px}
 <input type="file" id="file" accept=".json,application/json" hidden>
 <input type="file" id="pofile" accept=".xlsx,.xls" hidden>
 <script>
-const VER = 'v2026-12-24-8-試做';
+const VER = 'v2026-12-24-9-試做';
 const $ = s => document.querySelector(s), esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const nf = n => Number(n || 0).toLocaleString('en-US');
 const twTime = t => new Date(t).toLocaleString('zh-TW', {timeZone:'Asia/Taipei', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false});
@@ -151,7 +154,11 @@ function fireApi(){
     async saveProject(id, x, ph){ const b = db.batch(); b.set(C.doc(id), x, {mergeFields:Object.keys(x)}); b.set(C.doc(id).collection('assets').doc('photos'), {p:ph}); await b.commit(); },
     setIn: (id, x) => C.doc(id).update(x),
     setNeed: (id, sku, n) => C.doc(id).update(new firebase.firestore.FieldPath('need', sku), n),
-    setClosed: (id, v) => C.doc(id).update({closed:v, closedBy:me.name, closedAt:Date.now()})
+    async setClosed(id, v, code){ // 結束時一起停用訪客 QR Code，免得忘記關
+      const b = db.batch(); b.update(C.doc(id), {closed:v, closedBy:me.name, closedAt:Date.now()});
+      if(v && code) b.update(db.collection('count_invites').doc(code), {active:false, changedBy:me.id, changedAt:Date.now()});
+      await b.commit();
+    }
   };
 }
 /* 測試模式：localStorage，多開幾個分頁就能模擬多人（?demo=1&as=名字） */
@@ -171,7 +178,7 @@ function demoApi(){
     saveProject: (id, x, ph) => up(d => { d.p[id] = {...d.p[id], ...x}; d.ph[id] = ph; }),
     setIn: (id, x) => up(d => Object.assign(d.p[id], x)),
     setNeed: (id, s, n) => up(d => d.p[id].need[s] = n),
-    setClosed: (id, v) => up(d => d.p[id].closed = v)
+    setClosed: (id, v) => up(d => Object.assign(d.p[id], {closed:v, closedAt:Date.now()}))
   };
 }
 const api = DEMO ? demoApi() : fireApi();
@@ -309,14 +316,26 @@ const least = p => p.rule !== 'exact', needWord = p => least(p) ? '至少要有'
 const label = sku => { const f = findSku(sku); return f ? [f.g.en || f.g.zh, f.g.color, f.s.size].filter(Boolean).join(' · ') : sku; };
 
 /* ===== 畫面 ===== */
-const NEWBTN = '<button class="btn sec" style="margin-top:8px" data-a="new">開新點貨單（上傳進貨單 Excel）</button>';
+const day = t => t ? new Date(t).toLocaleDateString('zh-TW', {timeZone:'Asia/Taipei', month:'numeric', day:'numeric'}) : '';
+/* 首頁：自己選要點哪一張。有別人開新單也只會多一張卡片，不會換掉正在點的 */
+function renderHome(){
+  if(me.guest) return;
+  if(!$('#hlist')) $('#main').innerHTML = `<button class="btn" data-a="new">開新點貨單（上傳進貨單 Excel）</button><input id="hq" type="search" placeholder="搜尋：客戶、點貨單名稱" autocomplete="off" aria-label="搜尋點貨單"><div id="hlist"></div>${me.admin ? '<button class="link" data-a="import">匯入點貨單（.json）</button>' : ''}`;
+  const w = $('#hq').value.normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean);
+  const hit = projs.filter(p => { const s = [p.vendor, p.name, ...(p.po || [])].join(' ').normalize('NFKC').toLowerCase(); return w.every(x => s.includes(x)); });
+  const card = p => { const n = Object.values(p.need || {}), inb = (p.inb || []).at(-1); return `<button class="hp${p.closed ? ' end' : ''}" data-p="${esc(p.id)}">${p.vendor ? `<small>${esc(p.vendor)}</small>` : ''}<b>${esc(p.name)}</b><small>${[p.createdAt && day(p.createdAt) + ' 開單', nf(n.length) + ' 個品項', nf(n.reduce((a, b) => a + b, 0)) + ' 件', inb && `已下載進貨檔（${SYS[inb.sys]}）`].filter(Boolean).join('　')}</small></button>`; };
+  const on = hit.filter(p => !p.closed), end = hit.filter(p => p.closed).sort((x, y) => (y.closedAt || 0) - (x.closedAt || 0)), was = $('#hend')?.open;
+  $('#hlist').innerHTML = !projs.length ? '<div class="card"><h2>目前沒有點貨單</h2><p>上傳客戶的進貨單就能開單，開好後大家的畫面會自動出現。</p></div>'
+    : !hit.length ? '<div class="card">沒有符合的點貨單。</div>'
+    : `<h2>進行中（${on.length}）</h2>${on.map(card).join('') || '<p class="meta">沒有進行中的點貨單。</p>'}${end.length ? `<details id="hend"${w.length || was ? ' open' : ''}><summary style="padding:8px 0;font-weight:700">已結束（${end.length}）</summary>${end.map(card).join('')}</details>` : ''}`;
+}
 function render(){
   $('#out').hidden = !me || DEMO; $('#out').textContent = me && me.guest ? '改名字' : '登出';
   if(!me) return;
   if(!projs) return;
   const p = proj();
   $('#title').textContent = p ? p.name : '線上點貨';
-  if(!p){ $('#main').innerHTML = `<div class="card"><h2>目前沒有點貨單</h2>${me.admin ? '<p>請選擇點貨匯入檔（.json）建立點貨單。</p><button class="btn" data-a="import">匯入點貨單</button>' : '<p>上傳客戶的進貨單就能開單，開好後大家的畫面會自動出現。</p>'}${me.guest ? '' : NEWBTN}</div>`; return; }
+  if(!p) return renderHome();
   if(!$('#body')) $('#main').innerHTML = `<div id="pick"></div><div class="card"><div class="stat" id="stat"></div><div class="note" id="note"></div></div>
     <details class="card" id="tips"${localStorage.getItem('gc-tips') ? '' : ' open'}><summary>點貨注意事項（請先看）</summary><ol>
     <li><b>點之前先看箱子有沒有記號</b>，已經有貼紙或打勾的，不要再點（箱子上原本的彩色膠帶不算）。</li>
@@ -331,8 +350,7 @@ function render(){
     <div id="tools"><input id="q" type="search" placeholder="搜尋：箱上英文、售票品名、中文、貨號" autocomplete="off" aria-label="搜尋商品">
     <div class="chips">${[['all','全部'],['none','還沒點'],['part','還差'],['ok','已夠'],['over','要複查']].map(([k, v]) => `<button data-f="${k}">${v}</button>`).join('')}</div></div>
     <div id="body"></div><div id="mng"></div>`;
-  const open = projs.filter(x => !x.closed || x.id === pid);
-  $('#pick').innerHTML = open.length > 1 ? `<select id="psel" aria-label="選擇點貨單">${open.map(x => `<option value="${esc(x.id)}"${x.id === pid ? ' selected' : ''}>${esc(x.name)}${x.closed ? '（已結束）' : ''}</option>`).join('')}</select>` : '';
+  $('#pick').innerHTML = me.guest ? '' : '<button class="back" data-a="home">‹ 所有點貨單</button>';
   document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   document.querySelectorAll('[data-f]').forEach(b => b.classList.toggle('on', b.dataset.f === filt));
   $('#tools').hidden = tab !== 'list';
@@ -341,7 +359,7 @@ function render(){
   $('#stat').innerHTML = `<div><b>${nf(sum(p.need))}</b><span>${needWord(p)}</span></div><div><b>${entries ? nf(sum(t)) : '…'}</b><span>大家已點</span></div><div><b>${entries ? nf(miss) : '…'}</b><span>還差</span></div>`;
   $('#note').textContent = (p.closed ? '【這張點貨單已結束，只能看】' : '') + (p.note || '');
   $('#body').innerHTML = !entries ? '<div class="card">讀取紀錄中…</div>' : tab === 'list' ? listHtml(p, t) : tab === 'log' ? logHtml() : pplHtml();
-  $('#mng').innerHTML = (me.guest ? '' : `<button class="btn sec" data-a="in">點完了，下載進貨檔（SG／畇成）</button><button class="btn sec" style="margin-top:8px" data-a="xlsx">下載點貨結果 Excel</button>${NEWBTN}`) + (canManage() ? `${DEMO ? '' : '<button class="btn sec" style="margin-top:8px" data-a="qr">訪客 QR Code（給沒有 Hub 帳號的人）</button>'}<div style="display:flex;gap:8px;margin-top:8px"><button class="btn sec" data-a="import">匯入／更新點貨單</button><button class="btn sec" data-a="close">${p.closed ? '重新開放' : '結束點貨'}</button></div>` : '');
+  $('#mng').innerHTML = (me.guest ? '' : `<button class="btn sec" data-a="in">點完了，下載進貨檔（SG／畇成）</button><button class="btn sec" style="margin-top:8px" data-a="xlsx">下載點貨結果 Excel</button>`) + (canManage() ? `${DEMO ? '' : '<button class="btn sec" style="margin-top:8px" data-a="qr">訪客 QR Code（給沒有 Hub 帳號的人）</button>'}<div style="display:flex;gap:8px;margin-top:8px"><button class="btn sec" data-a="import">匯入／更新點貨單</button><button class="btn sec" data-a="close">${p.closed ? '重新開放' : '結束點貨'}</button></div>` : '');
   if(cur) renderSheetLive();
 }
 function listHtml(p, t){
@@ -384,11 +402,15 @@ function openSheet(gi, si){
     <div id="dup" role="alert" hidden></div>    <button class="btn" id="send" disabled>加進總數</button>`}<h2 style="margin-top:16px">這個品項誰點過</h2><div id="hist"></div>
     ${canManage() ? '<button class="link" data-a="need">修改${needWord(proj())}的數量</button>' : ''}`;
   $('#mask').hidden = false; $('#sheet').scrollTop = 0; document.body.style.overflow = 'hidden';
-  history.pushState({sheet:1}, ''); renderSheetLive();
+  history.pushState({sheet:1, p:pid}, ''); renderSheetLive();
 }
 function hideSheet(){ cur = null; $('#mask').hidden = true; document.body.style.overflow = ''; }
 function shut(){ if(cur){ hideSheet(); if(history.state?.sheet) history.back(); } }
-addEventListener('popstate', hideSheet);
+addEventListener('popstate', e => {
+  hideSheet(); const id = e.state?.p || ''; if(!me || me.guest || !projs || id === pid) return;
+  if(id) localStorage.setItem(LAST(), id); else localStorage.removeItem(LAST());
+  $('#main').innerHTML = ''; selectProj(projs.some(p => p.id === id) ? id : '');
+});
 function renderSheetLive(){
   if(cur[0] === '#') return;
   const c = totals()[cur] || 0, n = proj().need[cur] || 0, st = status(c, n, findSku(cur)?.g.per, proj().rule);
@@ -421,7 +443,7 @@ async function openQr(){
   if(code){ const v = await api.getInvite(code); on = !!(v && v.active); }
   else { code = [...crypto.getRandomValues(new Uint8Array(16))].map(b => 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789'[b % 54]).join(''); await api.createInvite(p.id, code); }
   const url = location.origin + location.pathname + '?g=' + code, q = qrcode(0, 'M'); q.addData(url); q.make();
-  if(!cur) history.pushState({sheet:1}, ''); cur = '#qr';
+  if(!cur) history.pushState({sheet:1, p:pid}, ''); cur = '#qr';
   $('#sheet').innerHTML = `<button class="x" data-a="shut" aria-label="關閉">✕</button><h2>訪客 QR Code</h2><p style="margin:4px 0">${on ? '掃了填名字就能點貨，不用 Google 帳號。只能用這張點貨單。' : '<b style="color:var(--bad)">目前已停用，掃了也進不來。</b>'}</p>
     <div style="text-align:center${on ? '' : ';opacity:.15'}"><img src="${q.createDataURL(8, 16)}" alt="訪客 QR Code" style="width:min(78vw,320px);image-rendering:pixelated"></div>
     <button class="btn" data-copy="${esc(url)}"${on ? '' : ' disabled'}>複製連結（傳 LINE）</button><button class="btn sec" style="margin-top:8px" data-inv="${on ? 0 : 1}">${on ? '停用 QR Code（點完貨後按）' : '重新啟用'}</button>
@@ -447,7 +469,7 @@ const vendors = () => [...new Set((projs || []).map(p => p.vendor).filter(Boolea
 const lastOf = (v, k) => (projs || []).find(p => p.vendor && sameMemo(p.vendor) === sameMemo(v) && p[k]); // projs 新的在前面
 const vendorBox = v => `<label>客戶名稱<input id="vendor" class="f" maxlength="30" autocomplete="off" list="vlist" placeholder="同一家請用同樣的名稱" value="${esc(v)}"></label><datalist id="vlist">${vendors().map(x => `<option value="${esc(x)}">`).join('')}</datalist>`;
 function panel(h, title = '開新點貨單', id = '#new'){
-  if(!cur) history.pushState({sheet:1}, ''); cur = id;
+  if(!cur) history.pushState({sheet:1, p:pid}, ''); cur = id;
   $('#sheet').innerHTML = `<button class="x" data-a="shut" aria-label="關閉">✕</button><h2>${title}</h2>${h}`;
   $('#mask').hidden = false; $('#sheet').scrollTop = 0; document.body.style.overflow = 'hidden';
 }
@@ -516,7 +538,7 @@ async function makeNew(b){
   b.disabled = true;
   try{ await api.saveProject(id, {name, vendor, note:'', rule:document.querySelector('input[name=rule]:checked').value, po:d.po, cols:d.sg ? null : packCols(d.t.rows[d.h], d.c), skuMap, groups, need:d.need, createdBy:me.id, createdAt:Date.now(), closed:false}, {}); }
   catch(e){ b.disabled = false; return fail('建立失敗')(e); }
-  draft = null; shut(); selectProj(id); toast('已建立，大家現在就能開始點');
+  draft = null; enter(id, true); toast('已建立，大家現在就能開始點');
 }
 /* 點完：看差異 → 補 SKU → 下載 SG 或畇成的入庫檔。數量＝實際點到的 */
 const SYS = {sg:'SG', yc:'畇成'};
@@ -572,7 +594,14 @@ async function importFile(f){
   const old = projs.find(p => p.id === d.pid), n = Object.keys(d.need).length, q = Object.values(d.need).reduce((a, b) => a + b, 0);
   if(!confirm(`${old ? '更新' : '建立'}「${d.name}」\n${n} 個品項，應有共 ${nf(q)} 件。${old ? '\n\n大家已經填的紀錄會保留；應有數量會換成檔案裡的。' : ''}`)) return;
   await api.saveProject(d.pid, {name:d.name, note:d.note || '', groups:d.groups, need:d.need, updatedAt:Date.now(), updatedBy:me.id, ...(old ? {} : {createdBy:me.id, createdAt:Date.now(), closed:false})}, d.photos || {});
-  photos = d.photos || {}; toast(old ? '已更新' : '已建立，同事打開網址就能開始點'); if(pid !== d.pid) selectProj(d.pid); else render();
+  photos = d.photos || {}; toast(old ? '已更新' : '已建立，同事打開網址就能開始點'); if(pid !== d.pid) enter(d.pid); else render();
+}
+const LAST = () => 'gc-last' + (DEMO ? me.id : '');
+/* 進到某一張（id 空白＝回首頁）。記在這台裝置，重新整理還是同一張 */
+function enter(id, replace){
+  hideSheet(); history[replace ? 'replaceState' : 'pushState']({p:id}, '');
+  if(id) localStorage.setItem(LAST(), id); else localStorage.removeItem(LAST());
+  tab = 'list'; filt = 'all'; $('#main').innerHTML = ''; selectProj(id); scrollTo(0, 0);
 }
 function selectProj(id){
   if(unE) unE(); pid = id; entries = null; photos = {}; unE = null;
@@ -609,15 +638,16 @@ document.addEventListener('click', async ev => {
   else if(d.a === 'import') $('#file').click();
   else if(d.a === 'new') $('#pofile').click();
   else if(b.id === 'mk') makeNew(b);
+  else if(d.a === 'home') enter('');
+  else if(d.p) enter(d.p);
   else if(d.a === 'in') openIn();
   else if(b.id === 'mkin') makeIn().catch(fail('下載失敗'));
   else if(d.a === 'xlsx') exportXlsx().catch(fail('下載失敗'));
-  else if(d.a === 'close'){ const p = proj(), c = p.closed, t = totals(), low = Object.keys(p.need).filter(k => (t[k] || 0) < p.need[k]), over = Object.keys(p.need).filter(k => status(t[k] || 0, p.need[k], findSku(k)?.g.per, p.rule)[0] === 'over'); if(confirm(c ? '重新開放讓大家填？' : (low.length ? `還有 ${low.length} 個品項數量不夠：\n${low.slice(0, 8).map(k => label(k) + ' 差 ' + nf(p.need[k] - (t[k] || 0))).join('\n')}${low.length > 8 ? '\n…' : ''}\n\n` : '') + (over.length ? `有 ${over.length} 個品項多了（橘色），可能重複點，建議先複查。\n\n` : '') + '結束點貨？結束後大家只能看，不能再填（可以再重新開放）。')) api.setClosed(pid, !c).catch(fail('更新失敗')); }
+  else if(d.a === 'close'){ const p = proj(), c = p.closed, t = totals(), low = Object.keys(p.need).filter(k => (t[k] || 0) < p.need[k]), over = Object.keys(p.need).filter(k => status(t[k] || 0, p.need[k], findSku(k)?.g.per, p.rule)[0] === 'over'); if(confirm(c ? '重新開放讓大家填？' + (p.guestCode ? '\n\n訪客 QR Code 還是停用的，需要的話請再按「訪客 QR Code」重新啟用。' : '') : (low.length ? `還有 ${low.length} 個品項數量不夠：\n${low.slice(0, 8).map(k => label(k) + ' 差 ' + nf(p.need[k] - (t[k] || 0))).join('\n')}${low.length > 8 ? '\n…' : ''}\n\n` : '') + (over.length ? `有 ${over.length} 個品項多了（橘色），可能重複點，建議先複查。\n\n` : '') + '結束點貨？結束後大家只能看，不能再填（可以再重新開放）。' + (p.guestCode ? '\n訪客 QR Code 會一起停用。' : ''))) api.setClosed(pid, !c, p.guestCode).catch(fail('更新失敗')); }
   else if(d.a === 'need'){ const v = prompt(needWord(proj()) + '幾件？', proj().need[cur]); if(v === null) return; const n = v.normalize('NFKC').trim(); if(!/^\d{1,6}$/.test(n)) return toast('請填 0 以上的整數'); api.setNeed(pid, cur, +n).catch(fail('修改失敗')); }
 });
-document.addEventListener('input', e => { if(e.target.id === 'q') render(); else if(e.target.id === 'memo') calc(); else if(['per', 'box', 'loose'].includes(e.target.id)) calc(); });
+document.addEventListener('input', e => { if(e.target.id === 'q' || e.target.id === 'hq') render(); else if(e.target.id === 'memo') calc(); else if(['per', 'box', 'loose'].includes(e.target.id)) calc(); });
 document.addEventListener('change', e => {
-  if(e.target.id === 'psel') selectProj(e.target.value);
   if(e.target.id === 'vendor' && draft && cur === '#new') useVendor();
   if(draft && e.target.dataset.col){ draft.touched = true; draft.saved = ''; draft.c = {...draft.c, [e.target.dataset.col]:+e.target.value}; drawPrev(); }
   if(draft && e.target.id === 'chead'){ draft.touched = true; draft.saved = ''; draft.h = +e.target.value; draft.c = guessCols(draft.t.rows[draft.h]); drawCols(); drawPrev(); }
@@ -628,12 +658,17 @@ document.addEventListener('change', e => {
 document.addEventListener('toggle', e => { if(e.target.id === 'tips'){ if(e.target.open) localStorage.removeItem('gc-tips'); else localStorage.setItem('gc-tips', '1'); } }, true);
 document.addEventListener('keydown', e => { if(e.key === 'Escape') shut(); if(e.key === 'Enter' && e.target.id === 'gname') join(); });
 $('#ver').textContent = VER; $('#demo').hidden = !DEMO;
-let unP = null, joining = false;
-function reset(){ if(unP) unP(); if(unE) unE(); unP = unE = null; me = projs = entries = null; pid = ''; hideSheet(); $('#net').hidden = true; $('#title').textContent = '線上點貨'; }
+let unP = null, joining = false, booted = false;
+function reset(){ if(unP) unP(); if(unE) unE(); unP = unE = null; me = projs = entries = null; pid = ''; booted = false; hideSheet(); $('#net').hidden = true; $('#title').textContent = '線上點貨'; }
 const box = h => { $('#main').innerHTML = `<div class="card">${h}</div>`; };
 function onProjects(a){
   projs = a.sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
-  if(!proj()){ const first = projs.find(p => !p.closed) || projs[0]; if(first) return selectProj(first.id); }
+  if(me.guest){ if(!proj() && projs[0]) return selectProj(projs[0].id); }
+  else if(!booted){ // 剛打開：回到這台裝置上次在點的那一張；已結束的就回首頁，讓人自己選
+    booted = true; const last = projs.find(p => p.id === localStorage.getItem(LAST()) && !p.closed);
+    history.replaceState({p:''}, ''); if(last) return enter(last.id);
+  }
+  else if(pid && !proj()) return enter('', true);
   render();
 }
 function joinForm(name = ''){
