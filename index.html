@@ -97,7 +97,7 @@ h2{font-size:17px;margin:4px 0 6px}
 <input type="file" id="file" accept=".json,application/json" hidden>
 <input type="file" id="pofile" accept=".xlsx,.xls" hidden>
 <script>
-const VER = 'v2026-12-24-9-試做';
+const VER = 'v2026-12-25-1';
 const $ = s => document.querySelector(s), esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const nf = n => Number(n || 0).toLocaleString('en-US');
 const twTime = t => new Date(t).toLocaleString('zh-TW', {timeZone:'Asia/Taipei', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false});
