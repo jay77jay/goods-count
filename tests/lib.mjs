@@ -7,7 +7,7 @@ export const PAGE = new URL('../index.html', import.meta.url);
 export function page(){
   const m = fs.readFileSync(PAGE, 'utf8').match(/\/\* <純計算> \*\/([\s\S]*?)\/\* <\/純計算> \*\//);
   if(!m) throw new Error('index.html 找不到「純計算」區塊');
-  return new Function('XLSX', 'const nf = n => Number(n || 0).toLocaleString("en-US");' + m[1] + '\nreturn {readPo: typeof readPo === "undefined" ? undefined : readPo, status};')(XLSX);
+  return new Function('XLSX', 'const nf = n => Number(n || 0).toLocaleString("en-US");' + m[1] + '\nreturn {' + ['readPo','status','readTable','readList','guessCols','packCols','findSaved','inFile'].map(n => `${n}: typeof ${n} === "undefined" ? undefined : ${n}`).join() + '};')(XLSX);
 }
 export const book = (...sheets) => {
   const wb = XLSX.utils.book_new();

@@ -21,7 +21,7 @@ try{
   await a.waitForSelector('#mk'); let t = await a.innerText('#sheet');
   assert.match(t, /2 個品項/); assert.match(t, /1,130 件/); assert.match(t, /已經收過 300 件/); assert.match(t, /紅色杯子/);
   assert.equal(await a.inputValue('#pname'), '測試客戶 一月到貨'); assert.equal(await a.locator('input[name=rule]:checked').getAttribute('value'), 'exact');
-  await shot(a, 'n1'); await a.click('#mk');
+  await shot(a, 'n1'); await a.click('#mk'); assert.equal(await a.locator('#mk').count(), 1, '沒填客戶名稱不能開單'); await a.fill('#vendor', '測試客戶'); await a.click('#mk');
 
   // 另一位同仁不用重新整理就看得到，而且能填
   await b.waitForFunction(() => document.querySelectorAll('.row').length === 2);
@@ -35,7 +35,7 @@ try{
   assert.match(await b.innerText('#sheet'), /已經開過.*測試客戶 一月到貨/s); await shot(b, 'n3'); await b.click('[data-a=shut]');
 
   // 至少要有：多一點算夠；兩張單的數量互不影響
-  await b.setInputFiles('#pofile', po('PO-0002', '第二張', [['A-001', '紅色杯子', 50]])); await b.waitForSelector('#mk'); await b.check('input[value=min]'); await b.click('#mk');
+  await b.setInputFiles('#pofile', po('PO-0002', '第二張', [['A-001', '紅色杯子', 50]])); await b.waitForSelector('#mk'); await b.fill('#vendor', '第二家'); await b.check('input[value=min]'); await b.click('#mk');
   await b.waitForFunction(() => document.querySelectorAll('.row').length === 1); assert.match(await row(b, 0), /^\S+\s+0 ／ 至少 50/); await count(b, 0, 55); await b.waitForFunction(() => document.querySelector('.row').innerText.includes('夠了，多 5'));
   assert.match(await row(a, 0), /321/); assert.equal(await a.locator('#psel option').count(), 2);
 
