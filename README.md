@@ -1,0 +1,7 @@
+# 線上點貨
+
+多人同時點貨、自動加總。Firestore `count_projects/{pid}`（`entries` 每次填寫一筆、`assets/photos` 照片），只有 Hub 名單內的人能用。
+
+- 公開 repo：**不可放客戶名稱、商品、數量**，一律用點貨匯入檔（.json）匯入。
+- `?demo=1&as=名字`：假資料測試，不會連線。
+- push 到 main 即部署。
