@@ -51,6 +51,10 @@ main{max-width:760px;margin:0 auto;padding:10px}
 .row .n b{font-size:21px;color:var(--ink)}
 .st{font-weight:700;font-size:14px;border-radius:99px;padding:3px 10px;white-space:nowrap;background:#e8edf1;color:var(--mute)}
 .st.ok{background:var(--ok-bg);color:var(--ok)}.st.part{background:var(--bad-bg);color:var(--bad)}
+.st.over{background:#ffe3c2;color:#8f4300}
+#dup{background:#ffe3c2;border:2px solid #d9730d;border-radius:10px;padding:12px;margin-bottom:6px}
+#dup ul{margin:6px 0;padding-left:20px}#dup .btn{margin-top:8px}#dup .btn.sec{font-size:16px}
+#tips summary{font-weight:700;cursor:pointer}#tips ol{margin:8px 0;padding-left:22px}#tips li{margin-bottom:6px}
 .go{color:var(--mute);font-size:20px}
 #mask{position:fixed;inset:0;background:#0008;z-index:20;display:flex;align-items:flex-end;justify-content:center}
 #sheet{background:#fff;width:100%;max-width:640px;max-height:94dvh;overflow:auto;border-radius:16px 16px 0 0;padding:14px 14px calc(18px + env(safe-area-inset-bottom))}
@@ -83,7 +87,7 @@ h2{font-size:17px;margin:4px 0 6px}
 <div id="toast" role="status" hidden></div>
 <input type="file" id="file" accept=".json,application/json" hidden>
 <script>
-const VER = 'v2026-12-24-4';
+const VER = 'v2026-12-24-5';
 const $ = s => document.querySelector(s), esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const nf = n => Number(n || 0).toLocaleString('en-US');
 const twTime = t => new Date(t).toLocaleString('zh-TW', {timeZone:'Asia/Taipei', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false});
@@ -172,8 +176,12 @@ function totals(){ const t = {}; live().forEach(e => t[e.sku] = (t[e.sku] || 0) 
 function status(c, n){
   if(!c) return n ? ['none', '還沒點'] : ['zero', '不用留'];
   if(c < n) return ['part', '還差 ' + nf(n - c)];
+  if(n && c - n > Math.max(10, n * .1)) return ['over', '多 ' + nf(c - n) + '，請複查']; // 可以超過，但多很多時可能是兩個人重複點
   return ['ok', c === n ? '✓ 剛好' : '✓ 夠了，多 ' + nf(c - n)]; // 應有＝最低要留的量，超過沒關係
 }
+/* 可能重複：同品項已有人填過同樣件數。兩筆都有寫箱號／位置而且不同，就當成不同批，不提醒 */
+const sameMemo = s => String(s || '').normalize('NFKC').replace(/\s/g, '').toLowerCase();
+const findDup = (sku, qty, memo) => newest(live().filter(e => e.sku === sku && e.qty === qty && !(sameMemo(memo) && sameMemo(e.memo) && sameMemo(memo) !== sameMemo(e.memo))));
 const findSku = sku => { for(const g of proj().groups){ const s = g.sizes.find(s => s.sku === sku); if(s) return {g, s}; } return null; };
 const label = sku => { const f = findSku(sku); return f ? [f.g.en, f.g.color, f.s.size].filter(Boolean).join(' · ') : sku; };
 
@@ -186,9 +194,18 @@ function render(){
   $('#title').textContent = p ? p.name : '線上點貨';
   if(!p){ $('#main').innerHTML = `<div class="card"><h2>目前沒有點貨單</h2>${me.admin ? '<p>請選擇點貨匯入檔（.json）建立點貨單。</p><button class="btn" data-a="import">匯入點貨單</button>' : '<p>請等主管建立點貨單，建立後這裡會自動出現。</p>'}</div>`; return; }
   if(!$('#body')) $('#main').innerHTML = `<div id="pick"></div><div class="card"><div class="stat" id="stat"></div><div class="note" id="note"></div></div>
+    <details class="card" id="tips"${localStorage.getItem('gc-tips') ? '' : ' open'}><summary>點貨注意事項（請先看）</summary><ol>
+    <li><b>點之前先看箱子有沒有記號</b>，已經有貼紙或打勾的，不要再點（箱子上原本的彩色膠帶不算）。</li>
+    <li><b>點完馬上做記號</b>：貼貼紙或打勾，寫上你的名字。</li>
+    <li>同一款放在好幾個地方：點完一處就填一筆，系統會自動加總，<b>不要再把總數填一次</b>。</li>
+    <li>請填<b>箱號或位置</b>，別人才知道哪些點過了。</li>
+    <li>顏色接近的要<b>看實際的貨</b>，不要只看箱子上寫的顏色。</li>
+    <li>跳出「可能重複」時，先問那位同事是不是同一批。<b>橘色</b>代表多很多，請再點一次確認。</li>
+    <li>填錯了：點進那個品項，在自己那筆按「取消」，再重填。</li>
+    </ol><button class="btn sec" data-a="tips">我知道了，收起來</button></details>
     <div class="tabs"><button data-tab="list">點貨</button><button data-tab="log">紀錄</button><button data-tab="ppl">每人加總</button></div>
     <div id="tools"><input id="q" type="search" placeholder="搜尋：箱上英文、售票品名、中文、貨號" autocomplete="off" aria-label="搜尋商品">
-    <div class="chips">${[['all','全部'],['none','還沒點'],['part','還差'],['ok','已夠']].map(([k, v]) => `<button data-f="${k}">${v}</button>`).join('')}</div></div>
+    <div class="chips">${[['all','全部'],['none','還沒點'],['part','還差'],['ok','已夠'],['over','要複查']].map(([k, v]) => `<button data-f="${k}">${v}</button>`).join('')}</div></div>
     <div id="body"></div><div id="mng"></div>`;
   const open = projs.filter(x => !x.closed || x.id === pid);
   $('#pick').innerHTML = open.length > 1 ? `<select id="psel" aria-label="選擇點貨單">${open.map(x => `<option value="${esc(x.id)}"${x.id === pid ? ' selected' : ''}>${esc(x.name)}${x.closed ? '（已結束）' : ''}</option>`).join('')}</select>` : '';
@@ -209,7 +226,7 @@ function listHtml(p, t){
     const base = [g.en, g.en2, g.zh, g.color, g.code, g.jan].join(' ').toLowerCase();
     const rows = g.sizes.map((s, si) => {
       const c = t[s.sku] || 0, n = p.need[s.sku] || 0, st = status(c, n), full = base + ' ' + s.sku.toLowerCase();
-      if(filt !== 'all' && filt !== st[0]) return '';
+      if(filt !== 'all' && filt !== st[0] && !(filt === 'ok' && st[0] === 'over')) return '';
       if(!w.every(x => /^(m|l|xl)$/.test(x) && g.sizes.length > 1 ? s.size.toLowerCase() === x : full.includes(x))) return '';
       return `<button class="row" data-g="${gi}" data-s="${si}"><span class="sz">${esc(s.size || '—')}</span><span class="n"><b>${nf(c)}</b> ／ 至少 ${nf(n)}</span><span class="st ${st[0]}">${st[1]}</span><span class="go">›</span></button>`;
     }).join('');
@@ -239,8 +256,8 @@ function openSheet(gi, si){
   $('#sheet').innerHTML = `<button class="x" data-a="shut" aria-label="關閉">✕</button>${headHtml(g, s.size)}<div class="sum" id="now" style="clear:both"></div>
     ${proj().closed ? '' : `<div class="calc"><label>一箱幾件<input id="per" inputmode="numeric" maxlength="5" autocomplete="off"></label><i>×</i><label>幾箱<input id="box" inputmode="numeric" maxlength="4" autocomplete="off"></label><i>＋</i><label>散的幾件<input id="loose" inputmode="numeric" maxlength="5" autocomplete="off"></label></div>
     ${g.per ? `<button class="link" data-per="${g.per}">裝箱單通常一箱 ${g.per} 件，點這裡帶入（請先看箱子對不對）</button>` : ''}
-    <div class="sum">這次加 <b id="add">0</b> 件</div><input id="memo" maxlength="60" placeholder="箱號或位置（可不填，方便別人知道哪些點過）">
-    <button class="btn" id="send" disabled>加進總數</button>`}<h2 style="margin-top:16px">這個品項誰點過</h2><div id="hist"></div>
+    <div class="sum">這次加 <b id="add">0</b> 件</div><input id="memo" maxlength="60" placeholder="箱號或位置（請盡量填，避免別人重複點）">
+    <div id="dup" role="alert" hidden></div>    <button class="btn" id="send" disabled>加進總數</button>`}<h2 style="margin-top:16px">這個品項誰點過</h2><div id="hist"></div>
     ${canManage() ? '<button class="link" data-a="need">修改至少要有的數量</button>' : ''}`;
   $('#mask').hidden = false; $('#sheet').scrollTop = 0; document.body.style.overflow = 'hidden';
   history.pushState({sheet:1}, ''); renderSheetLive();
@@ -260,12 +277,17 @@ function calc(){
   const per = num('#per'), box = num('#box'), loose = num('#loose'), bad = [per, box, loose].some(Number.isNaN);
   const half = !bad && (!!per !== !!box), sum = bad || half ? 0 : per * box + loose, big = sum > 100000, qty = big ? 0 : sum;
   $('#add').textContent = bad ? '只能填數字' : half ? (per ? '還沒填幾箱' : '還沒填一箱幾件') : big ? '數量太大，請檢查' : nf(qty);
-  $('#send').disabled = !qty;
+  $('#send').disabled = !qty; $('#dup').hidden = true; $('#send').hidden = false; // 改了數字就重新檢查
   return {per, box, loose, qty};
 }
-function send(){
+function send(sure){
   const x = calc(), sku = cur, p = proj(); if(!x.qty || !sku || p.closed) return;
-  if(live().some(e => e.sku === sku && isMe(e.by) && e.qty === x.qty && Date.now() - e.at < 180000) && !confirm(`你 3 分鐘內已經填過一筆 ${nf(x.qty)} 件，是另外一批嗎？\n\n按「確定」＝再加一筆\n按「取消」＝不加`)) return;
+  const dup = sure ? [] : findDup(sku, x.qty, $('#memo').value);
+  if(dup.length){
+    $('#dup').innerHTML = `<b>可能重複：已經有人填過 ${nf(x.qty)} 件</b><ul>${dup.slice(0, 3).map(e => `<li>${isMe(e.by) ? '你自己' : esc(e.byName)}　${twTime(e.at)}${e.per && e.box ? `　${nf(e.per)}×${nf(e.box)} 箱${e.loose ? ' ＋ ' + nf(e.loose) : ''}` : ''}${e.memo ? '　' + esc(e.memo) : ''}</li>`).join('')}</ul>${dup.length > 3 ? `還有 ${dup.length - 3} 筆一樣的。` : ''}請看箱子有沒有記號，或問一下對方。
+      <button class="btn" data-a="dupno">是同一批，不要加</button><button class="btn sec" data-a="dupyes">是另外一批，加進總數</button>`;
+    $('#dup').hidden = false; $('#send').hidden = true; $('#dup').scrollIntoView({block:'nearest'}); return;
+  }
   api.addEntry(pid, {sku, qty:x.qty, per:x.box ? x.per : 0, box:x.box, loose:x.loose, memo:$('#memo').value.trim(), by:me.id, byName:me.name, at:Date.now(), void:false}).catch(fail('這筆沒有存進去，請重填'));
   shut(); toast(`已加 ${nf(x.qty)} 件：${label(sku)}`);
 }
@@ -323,6 +345,9 @@ document.addEventListener('click', async ev => {
   else if(b.id === 'out' && me && me.guest) joinForm(me.name.replace('（訪客）', ''));
   else if(b.id === 'out'){ if(confirm('要登出嗎？')) api.logout(); }
   else if(b.id === 'send') send();
+  else if(d.a === 'dupyes') send(true);
+  else if(d.a === 'dupno'){ shut(); toast('沒有加，總數不變'); }
+  else if(d.a === 'tips') $('#tips').open = false;
   else if(d.tab){ tab = d.tab; render(); }
   else if(d.f){ filt = d.f; render(); }
   else if(d.g) openSheet(+d.g, +d.s);
@@ -331,14 +356,15 @@ document.addEventListener('click', async ev => {
   else if(d.a === 'shut') shut();
   else if(d.a === 'import') $('#file').click();
   else if(d.a === 'xlsx') exportXlsx().catch(fail('下載失敗'));
-  else if(d.a === 'close'){ const p = proj(), c = p.closed, t = totals(), low = Object.keys(p.need).filter(k => (t[k] || 0) < p.need[k]); if(confirm(c ? '重新開放讓大家填？' : (low.length ? `還有 ${low.length} 個品項數量不夠：\n${low.slice(0, 8).map(k => label(k) + ' 差 ' + nf(p.need[k] - (t[k] || 0))).join('\n')}${low.length > 8 ? '\n…' : ''}\n\n` : '') + '結束點貨？結束後大家只能看，不能再填（可以再重新開放）。')) api.setClosed(pid, !c).catch(fail('更新失敗')); }
+  else if(d.a === 'close'){ const p = proj(), c = p.closed, t = totals(), low = Object.keys(p.need).filter(k => (t[k] || 0) < p.need[k]), over = Object.keys(p.need).filter(k => status(t[k] || 0, p.need[k])[0] === 'over'); if(confirm(c ? '重新開放讓大家填？' : (low.length ? `還有 ${low.length} 個品項數量不夠：\n${low.slice(0, 8).map(k => label(k) + ' 差 ' + nf(p.need[k] - (t[k] || 0))).join('\n')}${low.length > 8 ? '\n…' : ''}\n\n` : '') + (over.length ? `有 ${over.length} 個品項多很多（橘色），可能重複點，建議先複查。\n\n` : '') + '結束點貨？結束後大家只能看，不能再填（可以再重新開放）。')) api.setClosed(pid, !c).catch(fail('更新失敗')); }
   else if(d.a === 'need'){ const v = prompt('至少要有幾件？', proj().need[cur]); if(v === null) return; const n = v.normalize('NFKC').trim(); if(!/^\d{1,6}$/.test(n)) return toast('請填 0 以上的整數'); api.setNeed(pid, cur, +n).catch(fail('修改失敗')); }
 });
-document.addEventListener('input', e => { if(e.target.id === 'q') render(); else if(['per', 'box', 'loose'].includes(e.target.id)) calc(); });
+document.addEventListener('input', e => { if(e.target.id === 'q') render(); else if(e.target.id === 'memo') calc(); else if(['per', 'box', 'loose'].includes(e.target.id)) calc(); });
 document.addEventListener('change', e => {
   if(e.target.id === 'psel') selectProj(e.target.value);
   if(e.target.id === 'file'){ const f = e.target.files[0]; if(f) importFile(f).catch(fail('匯入失敗')); e.target.value = ''; }
 });
+document.addEventListener('toggle', e => { if(e.target.id === 'tips'){ if(e.target.open) localStorage.removeItem('gc-tips'); else localStorage.setItem('gc-tips', '1'); } }, true);
 document.addEventListener('keydown', e => { if(e.key === 'Escape') shut(); if(e.key === 'Enter' && e.target.id === 'gname') join(); });
 $('#ver').textContent = VER; $('#demo').hidden = !DEMO;
 let unP = null, joining = false;
