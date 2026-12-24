@@ -83,12 +83,12 @@ h2{font-size:17px;margin:4px 0 6px}
 <div id="toast" role="status" hidden></div>
 <input type="file" id="file" accept=".json,application/json" hidden>
 <script>
-const VER = 'v2026-12-24-2';
+const VER = 'v2026-12-24-3';
 const $ = s => document.querySelector(s), esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const nf = n => Number(n || 0).toLocaleString('en-US');
 const twTime = t => new Date(t).toLocaleString('zh-TW', {timeZone:'Asia/Taipei', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false});
 const getTodayTW = () => new Date().toLocaleDateString('en-CA', {timeZone:'Asia/Taipei'});
-const P = new URLSearchParams(location.search), DEMO = P.has('demo');
+const P = new URLSearchParams(location.search), DEMO = P.has('demo'), G = P.get('g') || '';
 let me = null, projs = null, pid = '', entries = null, photos = {}, tab = 'list', filt = 'all', cur = null, unE = null, toastT;
 function toast(m, ms = 2600){ const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, ms); }
 const fail = m => e => toast(m + '：' + (e.code === 'permission-denied' ? '沒有權限，請找管理員' : e.message || e), 7000);
@@ -97,6 +97,7 @@ const fail = m => e => toast(m + '：' + (e.code === 'permission-denied' ? '沒�
 function fireApi(){
   firebase.initializeApp({apiKey:"AIzaSyBmb_51Pq-QatHwKkcrNlKw0B6e8YmKAsw", authDomain:"ezfun-warehouse-billing.firebaseapp.com", projectId:"ezfun-warehouse-billing", storageBucket:"ezfun-warehouse-billing.firebasestorage.app", messagingSenderId:"175590672953", appId:"1:175590672953:web:6304ddce7b45b191529be8"});
   const auth = firebase.auth(), db = firebase.firestore(), C = db.collection('count_projects');
+  if(location.hostname === 'localhost' && P.has('emu')){ auth.useEmulator('http://localhost:9099'); db.useEmulator('localhost', 8085); } // 只給本機測試用
   db.enablePersistence({synchronizeTabs:true}).catch(() => {});
   return {
     onAuth: cb => auth.onAuthStateChanged(cb),
@@ -115,8 +116,22 @@ function fireApi(){
       catch(e){ if(e.code === 'permission-denied') return null; throw e; }
       const rec = Object.entries(a.exists ? a.data() : {}).find(([k]) => k.toLowerCase() === email)?.[1];
       const admin = ((g.exists && g.data().admins) || []).some(x => String(x).toLowerCase() === email);
-      return rec || admin ? {email, admin, name: (rec && rec.name) || u.displayName || email} : null;
+      return rec || admin ? {id:u.uid, email, admin, name: (rec && rec.name) || u.displayName || email} : null;
     },
+    // 訪客：掃 QR Code（網址 ?g=邀請碼）→ 匿名登入＋填名字，權限由 firestore.rules 限制在那一張點貨單
+    async guest(uid){ const d = await db.collection('count_guests').doc(uid).get(); return d.exists ? d.data() : null; },
+    async join(code, name){
+      let u = auth.currentUser;
+      if(!u || !u.isAnonymous) u = (await auth.signInAnonymously()).user;
+      const d = await db.collection('count_invites').doc(code).get({source:'server'}), v = d.exists ? d.data() : null;
+      if(!v || !v.active) throw new Error('這個 QR Code 已停用，請找現場主管拿新的');
+      const x = {pid:v.pid, code, name, at:Date.now()};
+      await db.collection('count_guests').doc(u.uid).set(x); return [u, x];
+    },
+    watchProject: (id, cb, err) => C.doc(id).onSnapshot(d => cb(d.exists ? [{id:d.id, ...d.data()}] : []), err),
+    async getInvite(code){ const d = await db.collection('count_invites').doc(code).get({source:'server'}); return d.exists ? d.data() : null; },
+    async createInvite(id, code){ const b = db.batch(); b.set(db.collection('count_invites').doc(code), {pid:id, active:true, createdBy:me.id, at:Date.now()}); b.update(C.doc(id), {guestCode:code}); await b.commit(); },
+    setInvite: (code, active) => db.collection('count_invites').doc(code).update({active, changedBy:me.id, changedAt:Date.now()}),
     watchProjects: cb => C.onSnapshot(s => cb(s.docs.map(d => ({id:d.id, ...d.data()}))), fail('讀取點貨單失敗')),
     watchEntries: (id, cb) => C.doc(id).collection('entries').onSnapshot({includeMetadataChanges:true}, s => cb(s.docs.map(d => ({id:d.id, ...d.data(), pend:d.metadata.hasPendingWrites})), s.metadata.fromCache), fail('讀取點貨紀錄失敗')),
     async getPhotos(id){ const d = await C.doc(id).collection('assets').doc('photos').get(); return d.exists ? d.data().p || {} : {}; },
@@ -135,7 +150,7 @@ function demoApi(){
   const sub = f => { L.push(f); setTimeout(f); return () => L.splice(L.indexOf(f), 1); };
   return {
     onAuth: cb => setTimeout(() => cb({})), login(){}, logout(){},
-    profile: async () => ({email:(P.get('as') || 'demo') + '@x', name:P.get('as') || '測試', admin:!P.has('as')}),
+    profile: async () => ({id:(P.get('as') || 'demo') + '@x', email:(P.get('as') || 'demo') + '@x', name:P.get('as') || '測試', admin:!P.has('as')}),
     watchProjects: cb => sub(() => cb(Object.entries(rd().p).map(([id, x]) => ({id, ...x})))),
     watchEntries: (id, cb) => sub(() => cb(Object.entries(rd().e).map(([id, x]) => ({id, ...x})), false)),
     getPhotos: async () => rd().ph,
@@ -150,7 +165,8 @@ const api = DEMO ? demoApi() : fireApi();
 
 /* ===== 計算 ===== */
 const proj = () => (projs || []).find(p => p.id === pid);
-const canManage = () => me.admin || (proj() && proj().createdBy === me.email);
+const isMe = by => by === me.id || (!!me.email && by === me.email); // 第一版存的是 email
+const canManage = () => me.admin || (!me.guest && !!proj() && isMe(proj().createdBy));
 const live = () => (entries || []).filter(e => !e.void);
 function totals(){ const t = {}; live().forEach(e => t[e.sku] = (t[e.sku] || 0) + e.qty); return t; }
 function status(c, n){
@@ -163,7 +179,7 @@ const label = sku => { const f = findSku(sku); return f ? [f.g.en, f.g.color, f.
 
 /* ===== 畫面 ===== */
 function render(){
-  $('#out').hidden = !me || DEMO;
+  $('#out').hidden = !me || DEMO; $('#out').textContent = me && me.guest ? '改名字' : '登出';
   if(!me) return;
   if(!projs) return;
   const p = proj();
@@ -184,7 +200,7 @@ function render(){
   $('#stat').innerHTML = `<div><b>${nf(sum(p.need))}</b><span>至少要有</span></div><div><b>${entries ? nf(sum(t)) : '…'}</b><span>大家已點</span></div><div><b>${entries ? nf(miss) : '…'}</b><span>還差</span></div>`;
   $('#note').textContent = (p.closed ? '【這張點貨單已結束，只能看】' : '') + (p.note || '');
   $('#body').innerHTML = !entries ? '<div class="card">讀取紀錄中…</div>' : tab === 'list' ? listHtml(p, t) : tab === 'log' ? logHtml() : pplHtml();
-  $('#mng').innerHTML = `<button class="btn sec" data-a="xlsx">下載點貨結果 Excel</button>` + (canManage() ? `<div style="display:flex;gap:8px;margin-top:8px"><button class="btn sec" data-a="import">匯入／更新點貨單</button><button class="btn sec" data-a="close">${p.closed ? '重新開放' : '結束點貨'}</button></div>` : '');
+  $('#mng').innerHTML = (me.guest ? '' : `<button class="btn sec" data-a="xlsx">下載點貨結果 Excel</button>`) + (canManage() ? `${DEMO ? '' : '<button class="btn sec" style="margin-top:8px" data-a="qr">訪客 QR Code（給沒有 Hub 帳號的人）</button>'}<div style="display:flex;gap:8px;margin-top:8px"><button class="btn sec" data-a="import">匯入／更新點貨單</button><button class="btn sec" data-a="close">${p.closed ? '重新開放' : '結束點貨'}</button></div>` : '');
   if(cur) renderSheetLive();
 }
 function listHtml(p, t){
@@ -206,7 +222,7 @@ function headHtml(g, size){
   return `<div class="g">${photos[g.id] ? `<img src="${esc(photos[g.id])}" alt="">` : '<div class="noimg">沒有照片</div>'}<div><div class="en">${esc(g.en)}</div>${g.color ? `<span class="col">${esc(g.color)}</span>` : ''}
     <div class="zh">${esc(g.zh)}${size ? '　<b>' + esc(size) + '</b>' : ''}</div><div class="meta">（${nos(g)}）${g.code ? '箱上貨號 ' + esc(g.code) : ''}${g.jan ? '｜條碼 ' + esc(g.jan) : ''}${g.en2 ? '<br>售票品名 ' + esc(g.en2) : ''}</div></div></div>`;
 }
-const canVoid = e => !e.void && !proj().closed && (e.by === me.email || canManage());
+const canVoid = e => !e.void && !proj().closed && (isMe(e.by) || canManage());
 function entryHtml(e, showItem){
   const how = e.per && e.box ? `${nf(e.per)}×${nf(e.box)} 箱${e.loose ? ' ＋ ' + nf(e.loose) : ''}` : '';
   return `<div class="e${e.void ? ' void' : ''}"><div>${showItem ? `<strong>${esc(label(e.sku))}</strong><br>` : ''}${esc(e.byName)}${how ? '　' + how : ''}${e.memo ? '　' + esc(e.memo) : ''}
@@ -215,7 +231,7 @@ function entryHtml(e, showItem){
 const newest = a => [...a].sort((x, y) => y.at - x.at);
 const logHtml = () => `<div class="card"><h2>全部紀錄（新的在上面）</h2>${newest(entries).map(e => entryHtml(e, true)).join('') || '還沒有人填。'}</div>`;
 function pplHtml(){
-  const m = {}; live().forEach(e => { const x = m[e.by] ||= {n:e.byName, q:0, c:0}; x.q += e.qty; x.c++; });
+  const m = {}; live().forEach(e => { const x = m[e.by + e.byName] ||= {n:e.byName, q:0, c:0}; x.q += e.qty; x.c++; });
   return `<div class="card"><h2>每個人點了多少</h2>${Object.values(m).sort((a, b) => b.q - a.q).map(x => `<div class="e"><div>${esc(x.n)}<small>${x.c} 筆</small></div><b>${nf(x.q)}</b></div>`).join('') || '還沒有人填。'}</div>`;
 }
 function openSheet(gi, si){
@@ -233,6 +249,7 @@ function hideSheet(){ cur = null; $('#mask').hidden = true; document.body.style.
 function shut(){ if(cur){ hideSheet(); if(history.state?.sheet) history.back(); } }
 addEventListener('popstate', hideSheet);
 function renderSheetLive(){
+  if(cur === '#qr') return;
   const c = totals()[cur] || 0, n = proj().need[cur] || 0, st = status(c, n);
   $('#now').innerHTML = `大家已點 <b>${nf(c)}</b> ／ 至少 ${nf(n)}　<span class="st ${st[0]}">${st[1]}</span>`;
   $('#hist').innerHTML = newest(entries.filter(e => e.sku === cur)).map(e => entryHtml(e)).join('') || '<div class="meta">還沒有人點過。</div>';
@@ -241,16 +258,29 @@ function renderSheetLive(){
 const num = id => { const v = $(id).value.normalize('NFKC').trim(); return v === '' ? 0 : /^\d+$/.test(v) ? +v : NaN; };
 function calc(){
   const per = num('#per'), box = num('#box'), loose = num('#loose'), bad = [per, box, loose].some(Number.isNaN);
-  const half = !bad && (!!per !== !!box), qty = bad || half ? 0 : per * box + loose;
-  $('#add').textContent = bad ? '只能填數字' : half ? (per ? '還沒填幾箱' : '還沒填一箱幾件') : nf(qty);
+  const half = !bad && (!!per !== !!box), sum = bad || half ? 0 : per * box + loose, big = sum > 100000, qty = big ? 0 : sum;
+  $('#add').textContent = bad ? '只能填數字' : half ? (per ? '還沒填幾箱' : '還沒填一箱幾件') : big ? '數量太大，請檢查' : nf(qty);
   $('#send').disabled = !qty;
   return {per, box, loose, qty};
 }
 function send(){
   const x = calc(), sku = cur, p = proj(); if(!x.qty || !sku || p.closed) return;
-  if(live().some(e => e.sku === sku && e.by === me.email && e.qty === x.qty && Date.now() - e.at < 180000) && !confirm(`你 3 分鐘內已經填過一筆 ${nf(x.qty)} 件，是另外一批嗎？\n\n按「確定」＝再加一筆\n按「取消」＝不加`)) return;
-  api.addEntry(pid, {sku, qty:x.qty, per:x.box ? x.per : 0, box:x.box, loose:x.loose, memo:$('#memo').value.trim(), by:me.email, byName:me.name, at:Date.now(), void:false}).catch(fail('這筆沒有存進去，請重填'));
+  if(live().some(e => e.sku === sku && isMe(e.by) && e.qty === x.qty && Date.now() - e.at < 180000) && !confirm(`你 3 分鐘內已經填過一筆 ${nf(x.qty)} 件，是另外一批嗎？\n\n按「確定」＝再加一筆\n按「取消」＝不加`)) return;
+  api.addEntry(pid, {sku, qty:x.qty, per:x.box ? x.per : 0, box:x.box, loose:x.loose, memo:$('#memo').value.trim(), by:me.id, byName:me.name, at:Date.now(), void:false}).catch(fail('這筆沒有存進去，請重填'));
   shut(); toast(`已加 ${nf(x.qty)} 件：${label(sku)}`);
+}
+async function openQr(){
+  const p = proj(); let code = p.guestCode, on = true;
+  if(!window.qrcode) await new Promise((ok, no) => { const x = document.createElement('script'); x.src = 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js'; x.onload = ok; x.onerror = () => no(new Error('QR Code 元件載入失敗，請檢查網路')); document.head.append(x); });
+  if(code){ const v = await api.getInvite(code); on = !!(v && v.active); }
+  else { code = [...crypto.getRandomValues(new Uint8Array(16))].map(b => 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789'[b % 54]).join(''); await api.createInvite(p.id, code); }
+  const url = location.origin + location.pathname + '?g=' + code, q = qrcode(0, 'M'); q.addData(url); q.make();
+  if(!cur) history.pushState({sheet:1}, ''); cur = '#qr';
+  $('#sheet').innerHTML = `<button class="x" data-a="shut" aria-label="關閉">✕</button><h2>訪客 QR Code</h2><p style="margin:4px 0">${on ? '掃了填名字就能點貨，不用 Google 帳號。只能用這張點貨單。' : '<b style="color:var(--bad)">目前已停用，掃了也進不來。</b>'}</p>
+    <div style="text-align:center${on ? '' : ';opacity:.15'}"><img src="${q.createDataURL(8, 16)}" alt="訪客 QR Code" style="width:min(78vw,320px);image-rendering:pixelated"></div>
+    <button class="btn" data-copy="${esc(url)}"${on ? '' : ' disabled'}>複製連結（傳 LINE）</button><button class="btn sec" style="margin-top:8px" data-inv="${on ? 0 : 1}">${on ? '停用 QR Code（點完貨後按）' : '重新啟用'}</button>
+    <div class="note">拿到連結的人都能進來填，點完貨請停用。停用後訪客馬上不能填，已經填的紀錄會留著。</div>`;
+  $('#mask').hidden = false; $('#sheet').scrollTop = 0; document.body.style.overflow = 'hidden';
 }
 async function exportXlsx(){
   if(!window.XLSX) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js'; s.onload = ok; s.onerror = () => no(new Error('Excel 元件載入失敗，請檢查網路')); document.head.append(s); });
@@ -267,7 +297,7 @@ async function importFile(f){
   if(d.type !== 'goods-count' || !d.pid || !Array.isArray(d.groups) || !d.need) throw new Error('這不是點貨匯入檔');
   const old = projs.find(p => p.id === d.pid), n = Object.keys(d.need).length, q = Object.values(d.need).reduce((a, b) => a + b, 0);
   if(!confirm(`${old ? '更新' : '建立'}「${d.name}」\n${n} 個品項，應有共 ${nf(q)} 件。${old ? '\n\n大家已經填的紀錄會保留；應有數量會換成檔案裡的。' : ''}`)) return;
-  await api.saveProject(d.pid, {name:d.name, note:d.note || '', groups:d.groups, need:d.need, updatedAt:Date.now(), updatedBy:me.email, ...(old ? {} : {createdBy:me.email, createdAt:Date.now(), closed:false})}, d.photos || {});
+  await api.saveProject(d.pid, {name:d.name, note:d.note || '', groups:d.groups, need:d.need, updatedAt:Date.now(), updatedBy:me.id, ...(old ? {} : {createdBy:me.id, createdAt:Date.now(), closed:false})}, d.photos || {});
   photos = d.photos || {}; toast(old ? '已更新' : '已建立，同事打開網址就能開始點'); if(pid !== d.pid) selectProj(d.pid); else render();
 }
 function selectProj(id){
@@ -286,6 +316,11 @@ document.addEventListener('click', async ev => {
   const b = ev.target.closest('button'); if(ev.target.id === 'mask') return shut(); if(!b) return;
   const d = b.dataset;
   if(b.id === 'login'){ api.login(); }
+  else if(b.id === 'join') join();
+  else if(d.a === 'qr'){ b.disabled = true; try{ await openQr(); }catch(e){ fail('QR Code 開啟失敗')(e); } b.disabled = false; }
+  else if(d.copy){ try{ await navigator.clipboard.writeText(d.copy); toast('已複製'); }catch(e){ prompt('請長按複製：', d.copy); } }
+  else if(d.inv){ if(d.inv === '1' || confirm('停用後，用 QR Code 進來的訪客馬上不能填。要停用嗎？')) api.setInvite(proj().guestCode, d.inv === '1').then(openQr).catch(fail('更新失敗')); }
+  else if(b.id === 'out' && me && me.guest) joinForm(me.name.replace('（訪客）', ''));
   else if(b.id === 'out'){ if(confirm('要登出嗎？')) api.logout(); }
   else if(b.id === 'send') send();
   else if(d.tab){ tab = d.tab; render(); }
@@ -304,21 +339,48 @@ document.addEventListener('change', e => {
   if(e.target.id === 'psel') selectProj(e.target.value);
   if(e.target.id === 'file'){ const f = e.target.files[0]; if(f) importFile(f).catch(fail('匯入失敗')); e.target.value = ''; }
 });
-document.addEventListener('keydown', e => { if(e.key === 'Escape') shut(); });
+document.addEventListener('keydown', e => { if(e.key === 'Escape') shut(); if(e.key === 'Enter' && e.target.id === 'gname') join(); });
 $('#ver').textContent = VER; $('#demo').hidden = !DEMO;
-let unP = null;
+let unP = null, joining = false;
+function reset(){ if(unP) unP(); if(unE) unE(); unP = unE = null; me = projs = entries = null; pid = ''; hideSheet(); $('#net').hidden = true; $('#title').textContent = '線上點貨'; }
+const box = h => { $('#main').innerHTML = `<div class="card">${h}</div>`; };
+function onProjects(a){
+  projs = a.sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
+  if(!proj()){ const first = projs.find(p => !p.closed) || projs[0]; if(first) return selectProj(first.id); }
+  render();
+}
+function joinForm(name = ''){
+  const code = G || (me && me.code) || ''; reset(); $('#out').hidden = true;
+  $('#main').dataset.code = code;
+  box(`<h2>訪客點貨</h2><p>請填名字，讓大家知道是誰點的。</p><input id="gname" maxlength="14" placeholder="你的名字" autocomplete="off" aria-label="你的名字" value="${esc(name)}" style="width:100%;padding:12px;font-size:19px;border:2px solid var(--steel);border-radius:10px;margin-bottom:10px">
+    <button class="btn" id="join">開始點貨</button>${name ? '' : '<p class="note">有 Hub 帳號的同事：<button class="link" id="login">改用 Google 登入</button></p>'}`);
+  if(name) $('#gname').focus();
+}
+async function join(){
+  const n = $('#gname').value.trim(); if(!n) return toast('請先填名字');
+  const b = $('#join'); b.disabled = true; joining = true;
+  try{ const [u, g] = await api.join($('#main').dataset.code, n); startGuest(u, g); }
+  catch(e){ b.disabled = false; toast(e.code === 'permission-denied' ? '這個 QR Code 已停用，請找現場主管拿新的' : '進不去：' + (e.message || e), 7000); }
+  joining = false;
+}
+function startGuest(u, g){
+  reset(); me = {id:u.uid, email:'', admin:false, guest:true, code:g.code, name:g.name + '（訪客）'}; box('載入中…');
+  unP = api.watchProject(g.pid, onProjects, e => { reset(); $('#out').hidden = true; box(e.code === 'permission-denied' ? '<h2>QR Code 已停用</h2><p>這次點貨已經結束開放，請找現場主管。</p>' : `<h2>讀取失敗</h2><p>${esc(e.message)}</p><p>請檢查網路後重新整理。</p>`); });
+}
 api.onAuth(async u => {
-  if(unP) unP(); if(unE) unE(); unP = unE = null; me = projs = entries = null; pid = ''; hideSheet(); $('#out').hidden = !u;
-  if(!u){ $('#main').innerHTML = '<div class="card"><h2>請先登入</h2><p>用平常登入 Hub 的 Google 帳號。</p><button class="btn" id="login">用 Google 登入</button></div>'; return; }
+  if(joining) return;
+  reset(); $('#out').hidden = !u || !!u.isAnonymous;
   try{
+    if(u && u.isAnonymous){
+      const g = await api.guest(u.uid);
+      if(g && (!G || g.code === G)) return startGuest(u, g);
+      u = null;
+    }
+    if(!u) return G ? joinForm() : box('<h2>請先登入</h2><p>用平常登入 Hub 的 Google 帳號。</p><button class="btn" id="login">用 Google 登入</button><p class="note">沒有 Hub 帳號：請掃現場主管給的訪客 QR Code。</p>');
     me = await api.profile(u);
-    if(!me){ $('#main').innerHTML = `<div class="card"><h2>這個帳號還沒開通</h2><p>${esc(u.email)} 不在 Hub 名單裡，請找管理員開通，或登出換帳號。</p></div>`; return; }
-    unP = api.watchProjects(a => {
-      projs = a.sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
-      if(!proj()){ const first = projs.find(p => !p.closed) || projs[0]; if(first) return selectProj(first.id); }
-      render();
-    });
-  }catch(e){ $('#main').innerHTML = `<div class="card"><h2>讀取失敗</h2><p>${esc(e.message)}</p><p>請檢查網路後重新整理。</p></div>`; }
+    if(!me) return G ? joinForm() : box(`<h2>這個帳號還沒開通</h2><p>${esc(u.email)} 不在 Hub 名單裡，請掃現場主管給的訪客 QR Code，或登出換帳號。</p>`);
+    unP = api.watchProjects(onProjects);
+  }catch(e){ box(`<h2>讀取失敗</h2><p>${esc(e.message)}</p><p>請檢查網路後重新整理。</p>`); }
 });
 </script>
 </body>
