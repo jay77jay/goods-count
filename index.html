@@ -82,7 +82,7 @@ main{max-width:760px;margin:0 auto;padding:10px}
 .e.void{opacity:.5}.e.void b{text-decoration:line-through}
 .e button{border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 10px;font-size:14px;color:var(--bad);white-space:nowrap}
 .e small{color:var(--mute);display:block}
-#toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--ink);color:#fff;border-radius:10px;padding:11px 18px;z-index:50;max-width:92vw;text-align:center}
+#toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--ink);color:#fff;border-radius:10px;padding:11px 18px;z-index:50;pointer-events:none;max-width:92vw;text-align:center}
 #net{background:var(--warn-bg);color:var(--warn);text-align:center;font-size:14px;font-weight:700;padding:6px}
 #demo{background:#b0421c;color:#fff;text-align:center;font-size:13px;padding:3px}
 select{padding:9px;border-radius:9px;border:1px solid var(--line);background:#fff;width:100%;margin-bottom:10px}
@@ -98,8 +98,9 @@ h2{font-size:17px;margin:4px 0 6px}
 <div id="toast" role="status" hidden></div>
 <input type="file" id="file" accept=".json,application/json" hidden>
 <input type="file" id="pofile" accept=".xlsx,.xls" hidden>
+<input type="file" id="sgfile" accept=".xlsx,.xls" hidden>
 <script>
-const VER = 'v2026-12-28-1';
+const VER = 'v2026-12-29-1';
 const $ = s => document.querySelector(s), esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const nf = n => Number(n || 0).toLocaleString('en-US');
 const twTime = t => new Date(t).toLocaleString('zh-TW', {timeZone:'Asia/Taipei', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false});
@@ -210,10 +211,10 @@ function readPo(bytes){
   for(const sn of wb.SheetNames){
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[sn], {header:1, defval:'', range:0}), shown = XLSX.utils.sheet_to_json(wb.Sheets[sn], {header:1, defval:'', range:0, raw:false});
     for(let h = 0; h < Math.min(10, rows.length); h++){
-      const hd = rows[h].map(tidy), c = {sku:hd.indexOf('庫存sku'), name:hd.indexOf('庫存貨品名稱'), qty:hd.indexOf('數量'), got:hd.indexOf('已收貨'), no:hd.indexOf('採購單編號'), ref:hd.indexOf('供應商參考號')};
+      const hd = rows[h].map(tidy), c = {sku:hd.indexOf('庫存sku'), name:hd.indexOf('庫存貨品名稱'), qty:hd.indexOf('數量'), got:hd.indexOf('已收貨'), dmg:hd.indexOf('已收貨(損壞)'), no:hd.indexOf('採購單編號'), ref:hd.indexOf('供應商參考號')};
       if(c.sku < 0 || c.qty < 0) continue;
       const cell = (r, k) => c[k] < 0 ? '' : String(r[c[k]]).trim(), int = v => Number(v.replace(/,/g, ''));
-      const out = {items:[], po:[], title:'', received:0}, bad = [];
+      const out = {items:[], po:[], title:'', received:0, got:c.got < 0 ? null : {}, damaged:0}, bad = [];
       rows.slice(h + 1).forEach((r, i) => {
         const at = `第 ${h + i + 2} 列 `;
         if(cell(r, 'no') && !out.po.includes(cell(r, 'no'))) out.po.push(cell(r, 'no'));
@@ -223,7 +224,8 @@ function readPo(bytes){
         const qty = int(q); if(q === '' || !Number.isInteger(qty) || qty < 0){ bad.push(at + sku + (q === '' ? '：數量是空的' : `：數量「${q}」不是 0 以上的整數`)); return; }
         const old = out.items.find(x => x.sku === sku);
         if(old) old.qty += qty; else out.items.push({sku, name:cell(r, 'name'), qty});
-        out.received += int(cell(r, 'got')) || 0;
+        out.received += int(cell(r, 'got')) || 0; out.damaged += int(cell(r, 'dmg')) || 0;
+        if(out.got) out.got[sku] = (out.got[sku] || 0) + int(cell(r, 'got')); // 看不懂會是 NaN，對差額時擋下
       });
       if(bad.length) throw new Error(`有 ${bad.length} 列看不懂，請修好再上傳：\n${bad.slice(0, 8).join('\n')}${bad.length > 8 ? '\n…' : ''}`);
       if(!out.items.length) throw new Error('採購單裡沒有任何商品');
@@ -310,6 +312,17 @@ function inFile(sys, vendor, date, items){
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 'Sheet1');
   return {name:vendor.trim().replace(/[\\/:*?"<>|]/g, '_') + no + '入' + (yc ? '.xls' : '.xlsx'), bytes:new Uint8Array(XLSX.write(wb, {type:'array', bookType:yc ? 'biff8' : 'xlsx'}))};
 }
+/* 跟 SG 採購單對差額：SG 要填的是「這次加幾件」，點貨是累計總數。這次要收＝點貨＋別處先收的－SG 已收 */
+function sgDiff(po, counted, base){
+  if(po.po.length > 1) throw new Error(`這個檔案有 ${po.po.length} 張採購單（${po.po.join('、')}），請一次只匯出一張`);
+  if(!po.got) throw new Error('找不到「已收貨」這一欄。請在 SG 打開那張採購單，按右上角「⋯」→「匯出」，用那個檔案');
+  const bad = po.items.filter(x => !Number.isInteger(po.got[x.sku]) || po.got[x.sku] < 0);
+  if(bad.length) throw new Error('這些品項的「已收貨」看不懂：' + bad.slice(0, 8).map(x => x.sku).join('、'));
+  const a = po.items.map(x => { const c = counted[x.sku] || 0, b = base[x.sku] || 0, g = po.got[x.sku]; return {sku:x.sku, name:x.name, c, b, g, d:c + b - g}; }), has = new Set(a.map(x => x.sku));
+  return {add:a.filter(x => x.d > 0), over:a.filter(x => x.d < 0), same:a.filter(x => !x.d).length, miss:Object.entries(counted).filter(([k, c]) => c && !has.has(k)).map(([sku, c]) => ({sku, c}))};
+}
+/* SG 匯出的檔名結尾是匯出當下的時間；改過名就用檔案時間 */
+const sgTime = (name, mod) => { const m = /-(\d{10})(?!\d)/.exec(name); return m ? m[1] * 1000 : mod; };
 /* </純計算> */
 /* 可能重複：同品項已有人填過同樣件數。兩筆都有寫箱號／位置而且不同，就當成不同批，不提醒 */
 const sameMemo = s => String(s || '').normalize('NFKC').replace(/\s/g, '').toLowerCase();
@@ -368,7 +381,7 @@ function render(){
   $('#stat').innerHTML = `<div><b>${nf(sum(p.need))}</b><span>${needWord(p)}</span></div><div><b>${entries ? nf(sum(t)) : '…'}</b><span>大家已點</span></div><div><b>${entries ? nf(miss) : '…'}</b><span>還差</span></div>`;
   $('#note').textContent = (p.closed ? '【這張點貨單已結束，只能看】' : '') + (p.note || '');
   $('#body').innerHTML = !entries ? '<div class="card">讀取紀錄中…</div>' : tab === 'list' ? listHtml(p, t) : tab === 'log' ? logHtml() : pplHtml();
-  $('#mng').innerHTML = (me.guest ? '' : `<button class="btn sec" data-a="in">點完了，下載進貨檔（SG／畇成）</button><button class="btn sec" style="margin-top:8px" data-a="xlsx">下載點貨結果 Excel</button>`) + (canManage() ? `${DEMO ? '' : '<button class="btn sec" style="margin-top:8px" data-a="qr">訪客 QR Code（給沒有 Hub 帳號的人）</button>'}<div style="display:flex;gap:8px;margin-top:8px"><button class="btn sec" data-mg="${esc(p.id)}">修改／刪除點貨單</button><button class="btn sec" data-a="close">${p.closed ? '重新開放' : '結束點貨'}</button></div>${me.admin ? '<button class="link" data-a="import">用 .json 匯入檔更新</button>' : ''}` : '');
+  $('#mng').innerHTML = (me.guest ? '' : `<button class="btn sec" data-a="in">點完了，下載進貨檔（SG／畇成）</button><button class="btn sec" style="margin-top:8px" data-a="sgd">跟 SG 採購單對差額（這次要收幾件）</button><button class="btn sec" style="margin-top:8px" data-a="xlsx">下載點貨結果 Excel</button>`) + (canManage() ? `${DEMO ? '' : '<button class="btn sec" style="margin-top:8px" data-a="qr">訪客 QR Code（給沒有 Hub 帳號的人）</button>'}<div style="display:flex;gap:8px;margin-top:8px"><button class="btn sec" data-mg="${esc(p.id)}">修改／刪除點貨單</button><button class="btn sec" data-a="close">${p.closed ? '重新開放' : '結束點貨'}</button></div>${me.admin ? '<button class="link" data-a="import">用 .json 匯入檔更新</button>' : ''}` : '');
   if(cur) renderSheetLive();
 }
 function listHtml(p, t){
@@ -421,6 +434,7 @@ addEventListener('popstate', e => {
   $('#main').innerHTML = ''; selectProj(projs.some(p => p.id === id) ? id : '');
 });
 function renderSheetLive(){
+  if(cur === '#sgd' && sgd?.sig && $('[data-a=sgask]') && sgd.sig !== JSON.stringify(sgCount().o)){ drawSgd(sgd.base); toast('剛剛有人又填了，差額已更新', 5000); }
   if(cur[0] === '#') return;
   const c = totals()[cur] || 0, n = proj().need[cur] || 0, st = status(c, n, findSku(cur)?.g.per, proj().rule);
   $('#now').innerHTML = `大家已點 <b>${nf(c)}</b> ／ ${least(proj()) ? '至少' : '應有'} ${nf(n)}　<span class="st ${st[0]}">${st[1]}</span>`;
@@ -613,6 +627,59 @@ async function makeIn(){
   shut(); toast('已下載 ' + f.name, 5000);
   await api.setIn(pid, {vendor, sys, skuMap, inb:[...(p.inb || []), {at:Date.now(), by:me.name, sys, qty:inSum}]}).catch(fail('檔案已下載，但沒有記錄到系統'));
 }
+/* 跟 SG 採購單對差額：上傳 SG 匯出的採購單 → 列出每項這次要收幾件，照著填進 SG 的「部分接收」 */
+let sgd = null;
+const sgCount = () => { const o = {}, no = []; inRows().forEach(x => { if(!x.qty) return; if(x.sku) o[x.sku] = (o[x.sku] || 0) + x.qty; else no.push(x); }); return {o, no}; };
+const SGHOW = '<p class="note">在 SG 打開那張採購單 → 右上角「⋯」→「匯出」，再把下載的檔案選進來。</p>';
+function openSgd(){
+  if(!entries) return toast('紀錄還在讀取，請稍等');
+  sgd = null;
+  panel(`<p>SG 要填「這次收幾件」，點貨記的是「到現在總共幾件」。選好檔案，這裡會幫你算好差幾件。</p>${SGHOW}<button class="btn" data-a="sgpick">選 SG 匯出的採購單</button>`, '跟 SG 採購單對差額', '#sgd');
+}
+async function readSgd(f){
+  try{
+    await loadXlsx(); const po = readPo(new Uint8Array(await f.arrayBuffer())), {o} = sgCount(), t = sgTime(f.name, f.lastModified), p = proj();
+    sgDiff(po, o, {}); // 檔案有問題會在這裡擋下
+    if(!po.items.some(x => p.need[x.sku] !== undefined || o[x.sku])) throw new Error('這張採購單的商品，沒有一個在這張點貨單裡。請確認有沒有選錯檔案');
+    sgd = {po, t, name:f.name, no:po.po[0] || '', done:new Set()};
+  }
+  catch(e){ sgd = null; return panel(`<p class="meta">${esc(f.name)}</p><div class="warn" id="sgerr">${esc(e.message)}</div>${SGHOW}<button class="btn" data-a="sgpick">重新選檔案</button>`, '跟 SG 採購單對差額', '#sgd'); }
+  if(proj().sgBase) drawSgd(); else askBase();
+}
+/* 別處先收的（SG 已經收了，但沒有填進這張點貨單）：第一次要問清楚，漏了會少收 */
+function askBase(){
+  const b = proj().sgBase;
+  panel(`<h2>有沒有貨是在別的地方先收的？</h2><p>意思是：SG 已經收過，但<b>沒有填進這張點貨單</b>的貨，例如別的倉庫先收的。</p>
+    <label class="rule"><input type="radio" name="sgb" value="0"${b && !Object.keys(b).length ? ' checked' : ''}><b>沒有，全部都在這張點貨單</b></label>
+    <label class="rule"><input type="radio" name="sgb" value="1"${b && Object.keys(b).length ? ' checked' : ''}><span><b>有，我來填件數</b><br><span class="meta">填一次就會記住</span></span></label>
+    <div id="sgbox"${b && Object.keys(b).length ? '' : ' hidden'}><p class="note">只填有先收的，沒有的留空白。</p><button class="btn sec" data-a="sgauto">SG 現在的數字已經是對的，幫我帶入</button><p class="note">會把 SG 比點貨多出來的件數填進來。如果還有點好的貨沒收進 SG，不要按，請自己填。</p>
+    ${sgd.po.items.map(x => `<label class="fix" style="display:block">${esc(x.name || x.sku)}<input class="f" data-sgb="${esc(x.sku)}" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="0" value="${b?.[x.sku] || ''}"></label>`).join('')}</div>
+    <button class="btn" style="margin-top:12px" data-a="sgbase">下一步，看差額</button>`, '跟 SG 採購單對差額', '#sgd');
+}
+async function saveBase(){
+  const v = document.querySelector('input[name=sgb]:checked')?.value; if(!v) return toast('請先選「沒有」或「有」');
+  const n = {};
+  if(v === '1'){
+    for(const el of document.querySelectorAll('[data-sgb]')){ const x = el.value.normalize('NFKC').replace(/,/g, '').trim(); if(!x) continue; if(!/^\d+$/.test(x)){ el.focus(); return toast('件數請填 0 以上的整數'); } if(+x) n[el.dataset.sgb] = +x; }
+    if(!Object.keys(n).length) return toast('還沒填件數。如果都沒有先收的，請選「沒有」');
+  }
+  const same = o => JSON.stringify(Object.entries(o || {}).sort()), sum = Object.values(n).reduce((s, x) => s + x, 0);
+  if(!proj().sgBase || same(proj().sgBase) !== same(n)) await api.editProject(pid, p => ({sgBase:n, log:addLog(p, sum ? `設定別處先收的：${Object.keys(n).length} 個品項，共 ${nf(sum)} 件` : '設定別處先收的：沒有')}));
+  drawSgd(n);
+}
+function drawSgd(base = proj().sgBase || {}){
+  const {o, no} = sgCount(), r = sgDiff(sgd.po, o, base), w = s => `<div class="warn">${s}</div>`, old = Date.now() - sgd.t > 10 * 60000, bs = Object.values(base).reduce((s, x) => s + x, 0), sum = r.add.reduce((s, x) => s + x.d, 0);
+  const how = x => `點貨 ${nf(x.c)}${x.b ? ` ＋ 先收 ${nf(x.b)}` : ''} － SG 已收 ${nf(x.g)}`, key = x => x.sku + ':' + x.d, top = cur === '#sgd' ? $('#sheet').scrollTop : 0;
+  sgd.base = base; sgd.sig = JSON.stringify(o); sgd.text = r.add.map(x => `${x.name || x.sku}　+${x.d}`).join('\n');
+  panel(`<p class="meta" style="margin:0 0 8px">${esc(sgd.no || sgd.name)}｜SG 檔案時間 ${twTime(sgd.t)}</p>
+    ${old ? w('這個檔案不是剛剛匯出的。如果匯出之後有人在 SG 收過貨，照著填會<b>重複收</b>。請重新匯出一次再算。') : ''}${proj().inb?.some(x => x.sys === 'sg') ? w('這張點貨單下載過 SG 進貨檔。如果那個檔已經上傳，庫存已經加過，不要再從採購單入庫。') : ''}${entries.some(e => e.pend) ? w('有紀錄還沒上傳，數量可能還會變。') : ''}${sgd.po.damaged ? w(`SG 這張有登記損壞 ${nf(sgd.po.damaged)} 件，這裡沒有算進去，請自己確認。`) : ''}
+    ${r.add.length ? `<div class="sum">要在 SG 收 <b>${nf(r.add.length)}</b> 個品項，共 <b>${nf(sum)}</b> 件</div><p class="note">在 SG 那個品項按「⋯」→「部分接收」，填下面的件數。填好一項勾一項，<b>最後要按右上角「保存」</b>。</p><div id="sgadd">${r.add.map(x => `<label class="e"><input type="checkbox" data-sgk="${esc(key(x))}" style="width:22px;height:22px;flex:none"${sgd.done.has(key(x)) ? ' checked' : ''}><div>${esc(x.name || x.sku)}<small>${esc(x.sku)}<br>${how(x)}</small></div><b>+${nf(x.d)}</b></label>`).join('')}</div><button class="btn sec" style="margin-top:8px" data-a="sgcopy">複製這份清單</button>` : `<p><span class="st ok">✓ 沒有要收的</span></p>`}
+    ${r.over.length ? `<h2 style="margin-top:14px">SG 比點貨多的 ${r.over.length} 個品項，請複點</h2><p class="note">可能是少點了、SG 收太多，或是別處先收的沒有設定。</p><div id="sgover">${r.over.map(x => `<div class="e"><div>${esc(x.name || x.sku)}<small>${how(x)}</small></div><span class="st part">SG 多 ${nf(-x.d)}</span></div>`).join('')}</div>` : ''}
+    ${r.miss.length || no.length ? `<h2 style="margin-top:14px">SG 這張採購單沒有的品項</h2><p class="note">有點到貨，但採購單裡找不到，要先在 SG 加進採購單。</p><div id="sgmiss">${[...r.miss.map(x => [label(Object.keys(proj().need).find(k => (proj().skuMap?.[k] || k) === x.sku) || x.sku) + '｜' + x.sku, x.c]), ...no.map(x => [x.show + '｜還沒有 SKU', x.qty])].map(([a, q]) => `<div class="e"><div>${esc(a)}</div><b>${nf(q)}</b></div>`).join('')}</div>` : ''}
+    <p class="note" style="margin-top:14px">兩邊一樣的有 ${nf(r.same)} 個品項。別處先收的：${bs ? nf(bs) + ' 件' : '沒有'} <button class="link" data-a="sgask">修改</button></p>
+    <button class="btn" data-a="sgpick">SG 填好了，重新匯出再對一次</button>`, '跟 SG 採購單對差額', '#sgd');
+  $('#sheet').scrollTop = top;
+}
 /* 修改／刪除：品項與整張點貨單。改了什麼會留在「紀錄」最下面 */
 const addLog = (p, s) => [...(p.log || []).slice(-99), {at:Date.now(), by:me.name, t:s}];
 let itemSku = '';
@@ -719,6 +786,12 @@ document.addEventListener('click', async ev => {
   else if(d.p) enter(d.p);
   else if(d.a === 'in') openIn();
   else if(b.id === 'mkin') makeIn().catch(fail('下載失敗'));
+  else if(d.a === 'sgd') openSgd();
+  else if(d.a === 'sgpick') $('#sgfile').click();
+  else if(d.a === 'sgask') askBase();
+  else if(d.a === 'sgauto'){ const {o} = sgCount(); document.querySelectorAll('[data-sgb]').forEach(x => x.value = Math.max(0, sgd.po.got[x.dataset.sgb] - (o[x.dataset.sgb] || 0)) || ''); const n = sgd.po.items.filter(x => (o[x.sku] || 0) > sgd.po.got[x.sku]).length; toast(n ? `有 ${n} 個品項點貨比 SG 多，SG 的數字可能還不對，帶入的件數請逐項確認` : '已帶入，請看過再按下一步', n ? 8000 : 2600); }
+  else if(d.a === 'sgbase'){ b.disabled = true; try{ await saveBase(); }catch(e){ fail('沒有存進去')(e); } b.disabled = false; }
+  else if(d.a === 'sgcopy'){ try{ await navigator.clipboard.writeText(sgd.text); toast('已複製'); }catch(e){ prompt('請長按複製：', sgd.text); } }
   else if(d.a === 'xlsx') exportXlsx().catch(fail('下載失敗'));
   else if(d.a === 'close'){ const p = proj(), c = p.closed, t = totals(), low = Object.keys(p.need).filter(k => (t[k] || 0) < p.need[k]), over = Object.keys(p.need).filter(k => status(t[k] || 0, p.need[k], findSku(k)?.g.per, p.rule)[0] === 'over'); if(confirm(c ? '重新開放讓大家填？' + (p.guestCode ? '\n\n訪客 QR Code 還是停用的，需要的話請再按「訪客 QR Code」重新啟用。' : '') : (low.length ? `還有 ${low.length} 個品項數量不夠：\n${low.slice(0, 8).map(k => label(k) + ' 差 ' + nf(p.need[k] - (t[k] || 0))).join('\n')}${low.length > 8 ? '\n…' : ''}\n\n` : '') + (over.length ? `有 ${over.length} 個品項多了（橘色），可能重複點，建議先複查。\n\n` : '') + '結束點貨？結束後大家只能看，不能再填（可以再重新開放）。' + (p.guestCode ? '\n訪客 QR Code 會一起停用。' : ''))) api.setClosed(pid, !c, p.guestCode).catch(fail('更新失敗')); }
   else if(d.edit) startEdit(d.edit);
@@ -738,6 +811,9 @@ document.addEventListener('change', e => {
   if(draft && e.target.dataset.col){ draft.touched = true; draft.saved = ''; draft.c = {...draft.c, [e.target.dataset.col]:+e.target.value}; drawPrev(); }
   if(draft && e.target.id === 'chead'){ draft.touched = true; draft.saved = ''; draft.h = +e.target.value; draft.c = guessCols(draft.t.rows[draft.h]); drawCols(); drawPrev(); }
   if(draft && e.target.id === 'csheet'){ try{ const t = readTable(draft.bytes, +e.target.value); t.others = []; Object.assign(draft, {t, h:t.h, c:t.c, touched:false, shown:false}); useVendor(); }catch(x){ toast(x.message); drawCols(); } }
+  if(e.target.name === 'sgb') $('#sgbox').hidden = e.target.value !== '1';
+  if(e.target.dataset.sgk) sgd.done[e.target.checked ? 'add' : 'delete'](e.target.dataset.sgk);
+  if(e.target.id === 'sgfile'){ const f = e.target.files[0]; if(f) readSgd(f); e.target.value = ''; }
   if(e.target.id === 'pofile'){ const f = e.target.files[0]; if(f) openNew(f); e.target.value = ''; }
   if(e.target.id === 'file'){ const f = e.target.files[0]; if(f) importFile(f).catch(fail('匯入失敗')); e.target.value = ''; }
 });
